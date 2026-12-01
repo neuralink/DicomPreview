@@ -18,7 +18,7 @@ use std::ptr;
 #[serde(tag = "type", content = "content")]
 enum AttributeValue {
     String(String),
-    Sequence(Vec<DicomAttribute>),
+    Sequence(Vec<Vec<DicomAttribute>>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -331,115 +331,40 @@ fn process_dicom_element(
     depth: i32,
     attributes: &mut Vec<DicomAttribute>,
 ) {
-    if element.vr() == VR::SQ {
-        // Handle sequence
+    let value = if element.vr() == VR::SQ {
         let mut sequence_items = Vec::new();
-
         if let DicomValue::Sequence(items) = element.value() {
-            // Process each item in the sequence
             for item in items.items() {
-                // Process each element in the item
+                let mut item_attributes = Vec::new();
                 for item_tag in item.tags() {
                     if let Ok(item_element) = item.element(item_tag) {
-                        process_sequence_item(
+                        process_dicom_element(
                             item_element,
                             item_tag,
                             depth + 1,
-                            &mut sequence_items,
+                            &mut item_attributes,
                         );
                     }
                 }
+                sequence_items.push(item_attributes);
             }
         }
-
-        attributes.push(DicomAttribute {
-            depth,
-            tag: format_tag_id(tag),
-            name: get_tag_name(tag),
-            vr: element.vr().to_string().into(),
-            value: AttributeValue::Sequence(sequence_items),
-        });
+        AttributeValue::Sequence(sequence_items)
+    } else if element.vr() == VR::OB || element.vr() == VR::OW || element.vr() == VR::UN {
+        AttributeValue::String("[Binary data]".to_string())
+    } else if let Ok(s) = element.to_str() {
+        AttributeValue::String(s.to_string())
     } else {
-        // Handle non-sequence elements
-        let value = if element.vr() == VR::OB || element.vr() == VR::OW || element.vr() == VR::UN {
-            AttributeValue::String("[Binary data]".to_string())
-        } else if let Ok(s) = element.to_str() {
-            AttributeValue::String(s.to_string())
-        } else {
-            AttributeValue::String(format!("[Cannot display value of type {}]", element.vr()))
-        };
+        AttributeValue::String(format!("[Cannot display value of type {}]", element.vr()))
+    };
 
-        attributes.push(DicomAttribute {
-            depth,
-            tag: format_tag_id(tag),
-            name: get_tag_name(tag),
-            vr: element.vr().to_string().into(),
-            value,
-        });
-    }
-}
-
-fn process_sequence_item(
-    element: &dicom::object::mem::InMemElement,
-    tag: Tag,
-    depth: i32,
-    attributes: &mut Vec<DicomAttribute>,
-) {
-    if element.vr() == VR::SQ {
-        // Handle nested sequence
-        let mut nested_items = Vec::new();
-
-        if let DicomValue::Sequence(items) = element.value() {
-            // Process each item in the nested sequence
-            for item in items.items() {
-                for nested_tag in item.tags() {
-                    if let Ok(nested_element) = item.element(nested_tag) {
-                        let value = if let Ok(s) = nested_element.to_str() {
-                            AttributeValue::String(s.to_string())
-                        } else {
-                            AttributeValue::String(format!(
-                                "[Cannot display value of type {}]",
-                                nested_element.vr()
-                            ))
-                        };
-
-                        nested_items.push(DicomAttribute {
-                            depth: depth + 1,
-                            tag: format_tag_id(nested_tag),
-                            name: get_tag_name(nested_tag),
-                            vr: nested_element.vr().to_string().into(),
-                            value,
-                        });
-                    }
-                }
-            }
-        }
-
-        attributes.push(DicomAttribute {
-            depth,
-            tag: format_tag_id(tag),
-            name: get_tag_name(tag),
-            vr: element.vr().to_string().into(),
-            value: AttributeValue::Sequence(nested_items),
-        });
-    } else {
-        // Handle non-sequence elements
-        let value = if element.vr() == VR::OB || element.vr() == VR::OW || element.vr() == VR::UN {
-            AttributeValue::String("[Binary data]".to_string())
-        } else if let Ok(s) = element.to_str() {
-            AttributeValue::String(s.to_string())
-        } else {
-            AttributeValue::String(format!("[Cannot display value of type {}]", element.vr()))
-        };
-
-        attributes.push(DicomAttribute {
-            depth,
-            tag: format_tag_id(tag),
-            name: get_tag_name(tag),
-            vr: element.vr().to_string().into(),
-            value,
-        });
-    }
+    attributes.push(DicomAttribute {
+        depth,
+        tag: format_tag_id(tag),
+        name: get_tag_name(tag),
+        vr: element.vr().to_string().into(),
+        value,
+    });
 }
 
 /// Parses a DICOM file and returns a JSON representation of its contents
@@ -564,5 +489,81 @@ pub extern "C" fn free_dicom_parse_result(result: DicomParseResult) {
         if !result.error_message.is_null() {
             let _ = CString::from_raw(result.error_message);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dicom::core::value::DataSetSequence;
+    use dicom::core::{DataElement, Length, PrimitiveValue};
+    use dicom::object::InMemDicomObject;
+
+    #[test]
+    fn preserves_sequence_items_and_deeply_nested_attributes() {
+        let sequence_tag = Tag(0x0040, 0xA730);
+        let text_tag = Tag(0x0040, 0xA160);
+        let empty_sequence_tag = Tag(0x0040, 0xA043);
+        let deepest_item = InMemDicomObject::from_element_iter([DataElement::new(
+            text_tag,
+            VR::UT,
+            PrimitiveValue::from("Deep value"),
+        )]);
+        let mut nested = DataElement::new(
+            sequence_tag,
+            VR::SQ,
+            DataSetSequence::new(vec![deepest_item], Length::UNDEFINED),
+        );
+
+        for _ in 0..3 {
+            nested = DataElement::new(
+                sequence_tag,
+                VR::SQ,
+                DataSetSequence::new(
+                    vec![InMemDicomObject::from_element_iter([nested])],
+                    Length::UNDEFINED,
+                ),
+            );
+        }
+
+        let first_item = InMemDicomObject::from_element_iter([
+            DataElement::new(text_tag, VR::UT, PrimitiveValue::from("First item")),
+            nested,
+        ]);
+        let second_item = InMemDicomObject::from_element_iter([
+            DataElement::new(
+                empty_sequence_tag,
+                VR::SQ,
+                DataSetSequence::new(Vec::new(), Length::UNDEFINED),
+            ),
+            DataElement::new(text_tag, VR::UT, PrimitiveValue::from("Second item")),
+        ]);
+        let sequence = DataElement::new(
+            sequence_tag,
+            VR::SQ,
+            DataSetSequence::new(
+                vec![first_item, second_item, InMemDicomObject::new_empty()],
+                Length::UNDEFINED,
+            ),
+        );
+
+        let mut attributes = Vec::new();
+        process_dicom_element(&sequence, sequence_tag, 0, &mut attributes);
+        let json = serde_json::to_value(&attributes[0]).unwrap();
+        let items = json["value"]["content"].as_array().unwrap();
+
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0][0]["value"]["content"], "First item");
+        assert_eq!(items[1][0]["value"]["content"], serde_json::json!([]));
+        assert_eq!(items[1][1]["value"]["content"], "Second item");
+        assert_eq!(items[2], serde_json::json!([]));
+
+        let mut nested = &items[0][1];
+        for _ in 0..4 {
+            assert_eq!(nested["value"]["type"], "Sequence");
+            nested = &nested["value"]["content"][0][0];
+        }
+        assert_eq!(nested["depth"], 5);
+        assert_eq!(nested["value"]["content"], "Deep value");
     }
 }

@@ -15,7 +15,7 @@ struct DicomParseResult {
 
 public enum AttributeValue: Codable {
     case string(String)
-    case sequence([DicomAttribute])
+    case sequence([[DicomAttribute]])
 
     private enum CodingKeys: String, CodingKey {
         case type, content
@@ -30,7 +30,7 @@ public enum AttributeValue: Codable {
             let content = try container.decode(String.self, forKey: .content)
             self = .string(content)
         case "Sequence":
-            let content = try container.decode([DicomAttribute].self, forKey: .content)
+            let content = try container.decode([[DicomAttribute]].self, forKey: .content)
             self = .sequence(content)
         default:
             throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "Unknown type \(type)")

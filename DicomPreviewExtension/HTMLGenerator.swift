@@ -33,14 +33,13 @@ class HTMLGenerator {
                 .replacingOccurrences(of: ">", with: "&gt;")
         case .sequence(let items):
             let itemCount = items.count
+            let itemLabel = itemCount == 1 ? "item" : "items"
             valueHtml = """
                 <div class="sequence">
-                    <button class="sequence-toggle" onclick="toggleSequence(this)">▶ Sequence [\(itemCount) items]</button>
+                    <button class="sequence-toggle" onclick="toggleSequence(this)">▶ Sequence [\(itemCount) \(itemLabel)]</button>
                     <div class="sequence-content" style="display: none;">
                         <table class="nested-table">
-                            <tbody>
-                                \(items.map(renderAttribute).joined(separator: "\n"))
-                            </tbody>
+                            \(items.enumerated().map { renderSequenceItem($0.element, number: $0.offset + 1) }.joined(separator: "\n"))
                         </table>
                     </div>
                 </div>
@@ -74,6 +73,15 @@ class HTMLGenerator {
             <td class="vr">\(attr.vr)</td>
             \(valueCell)
         </tr>
+        """
+    }
+
+    private static func renderSequenceItem(_ attributes: [DicomAttribute], number: Int) -> String {
+        """
+        <tbody>
+            <tr><td colspan="4"><strong>Item \(number)</strong></td></tr>
+            \(attributes.map(renderAttribute).joined(separator: "\n"))
+        </tbody>
         """
     }
 

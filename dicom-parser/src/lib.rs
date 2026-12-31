@@ -178,8 +178,10 @@ fn update_debug_info_from_dicom(
         })
         .count();
 
-    // Check for meta information
-    debug_info.meta_info_present = obj.tags().any(|tag| tag.group() == 0x0002);
+    // The file meta group is parsed into its own table and is not part of `obj.tags()`.
+    // An object can only be opened if that table was read successfully.
+    debug_info.meta_info_present = true;
+    debug_info.transfer_syntax = Some(obj.meta().transfer_syntax().to_string());
 
     // Count total attributes
     debug_info.attribute_count = obj.tags().count();
@@ -564,5 +566,46 @@ pub extern "C" fn free_dicom_parse_result(result: DicomParseResult) {
         if !result.error_message.is_null() {
             let _ = CString::from_raw(result.error_message);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dicom::object::{FileMetaTableBuilder, InMemDicomObject};
+
+    #[test]
+    fn debug_info_reports_file_meta_information() {
+        let path =
+            std::env::temp_dir().join(format!("dicom-parser-meta-{}.dcm", std::process::id()));
+        InMemDicomObject::new_empty()
+            .with_meta(
+                FileMetaTableBuilder::new()
+                    // Secondary Capture Image Storage
+                    .media_storage_sop_class_uid("1.2.840.10008.5.1.4.1.1.7")
+                    .media_storage_sop_instance_uid("1.2.3.4")
+                    // Explicit VR Little Endian
+                    .transfer_syntax("1.2.840.10008.1.2.1"),
+            )
+            .unwrap()
+            .write_to_file(&path)
+            .unwrap();
+
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        let result = unsafe { parse_dicom_file(c_path.as_ptr()) };
+        std::fs::remove_file(&path).unwrap();
+
+        assert!(result.error_message.is_null());
+        let json = unsafe { CStr::from_ptr(result.json_data) }
+            .to_str()
+            .unwrap();
+        let output: DicomParseOutput = serde_json::from_str(json).unwrap();
+        free_dicom_parse_result(result);
+
+        assert_eq!(
+            output.debug_info.transfer_syntax.as_deref(),
+            Some("1.2.840.10008.1.2.1")
+        );
+        assert!(output.debug_info.meta_info_present);
     }
 }
